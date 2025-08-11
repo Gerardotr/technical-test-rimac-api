@@ -1,0 +1,176 @@
+service: star-wars-weather-api
+
+frameworkVersion: '4'
+
+provider:
+  name: aws
+  runtime: nodejs20.x
+  memorySize: 512 # Optimized for cost/performance balance
+  timeout: 30 # Sufficient for API calls with caching
+  region: us-east-1 # Use cheapest region
+  stage: ${opt:stage, 'dev'}
+  
+  # Cost optimization: Use ARM-based processors (Graviton2)
+  architecture: arm64
+  
+  # Environment variables
+  environment:
+    NODE_ENV: production
+    NODE_OPTIONS: "--max-old-space-size=256"
+    
+    # Authentication configuration
+    JWT_SECRET: ${env:JWT_SECRET, 'superchitacat'}
+    
+    # Database configuration
+    DB_HOST: ${env:DB_HOST}
+    DB_PORT: ${env:DB_PORT, '3306'}
+    DB_USERNAME: ${env:DB_USERNAME}
+    DB_PASSWORD: ${env:DB_PASSWORD}
+    DB_DATABASE: ${env:DB_DATABASE}
+    
+    # External API configuration
+    SWAPI_BASE_URL: ${env:SWAPI_BASE_URL}
+    WEATHER_API_URL: ${env:WEATHER_API_URL}
+    WEATHER_API_KEY: ${env:WEATHER_API_KEY}
+    
+    # Cache configuration (optimized for Lambda)
+    CACHE_TTL: 1800 # 30 minutes
+    CACHE_MAX_ITEMS: 500 # Reduced for memory constraints
+    
+    # Redis configuration (if using external Redis)
+    REDIS_HOST: ${env:REDIS_HOST, ''}
+    REDIS_PORT: ${env:REDIS_PORT, '6379'}
+    REDIS_PASSWORD: ${env:REDIS_PASSWORD, ''}
+
+  # IAM permissions (minimal required permissions)
+  iam:
+    role:
+      statements:
+        - Effect: Allow
+          Action:
+            - logs:CreateLogGroup
+            - logs:CreateLogStream
+            - logs:PutLogEvents
+          Resource: '*'
+        - Effect: Allow
+          Action:
+            - xray:PutTraceSegments
+            - xray:PutTelemetryRecords
+          Resource: '*'
+
+# Lambda function configuration
+functions:
+  api:
+    handler: src/lambda.handler
+    events:
+      - httpApi:
+          path: '/{proxy+}'
+          method: ANY
+      - httpApi:
+          path: '/'
+          method: ANY
+    
+    # Performance monitoring
+    tracing: Active # Enable AWS X-Ray
+    
+    # Cost optimization for high-traffic endpoints
+    # Uncomment if you have predictable traffic patterns
+    # provisionedConcurrency: 2
+    
+    # Environment-specific overrides
+    environment:
+      STAGE: ${self:provider.stage}
+
+# Custom configurations per stage
+custom:
+  # Development stage - minimal resources
+  dev:
+    memorySize: 256
+    timeout: 15
+    provisionedConcurrency: 0
+  
+  # Production stage - optimized settings
+  prod:
+    memorySize: 512
+    timeout: 30
+    provisionedConcurrency: 2 # Keep warm instances for better performance
+  
+  # Prune old versions to save storage costs
+  prune:
+    automatic: true
+    number: 3 # Keep only last 3 versions
+
+# Plugins for optimization (removido serverless-webpack)
+plugins:
+  - serverless-offline # Local development
+  - serverless-prune-plugin # Clean old versions to save storage costs
+
+# Build configuration using native ESBuild
+build:
+  esbuild:
+    bundle: true
+    minify: false
+    target: 'node18'
+    platform: 'node'
+    format: 'cjs'
+    keepNames: true
+    external:
+      - 'aws-sdk'
+      - '@aws-sdk/*'
+      - 'mysql2'
+      - 'redis'
+      - '@nestjs/websockets'
+      - '@nestjs/microservices'
+      - 'class-transformer/storage'
+    define:
+      'process.env.NODE_ENV': '"production"'
+    loader:
+      '.ts': 'ts'
+    tsconfigRaw:
+      compilerOptions:
+        experimentalDecorators: true
+        emitDecoratorMetadata: true
+        target: 'ES2020'
+        module: 'commonjs'
+
+# Resources for additional AWS services
+resources:
+  Resources:
+    # CloudWatch Log Group with retention to control costs
+    ApiLogGroup:
+      Type: AWS::Logs::LogGroup
+      Properties:
+        LogGroupName: /aws/lambda/${self:service}-${self:provider.stage}-api
+        RetentionInDays: 7 # Reduce log retention for cost savings
+
+    # CloudWatch Alarms for cost monitoring
+    HighInvocationAlarm:
+      Type: AWS::CloudWatch::Alarm
+      Properties:
+        AlarmDescription: High Lambda invocation count
+        MetricName: Invocations
+        Namespace: AWS/Lambda
+        Statistic: Sum
+        Period: 300
+        EvaluationPeriods: 2
+        Threshold: 1000
+        ComparisonOperator: GreaterThanThreshold
+        Dimensions:
+          - Name: FunctionName
+            Value: ${self:service}-${self:provider.stage}-api
+
+# Package configuration for optimal bundle size
+package:
+  individually: true
+  exclude:
+    - node_modules/**
+    - test/**
+    - docs/**
+    - '*.md'
+    - .git/**
+    - .gitignore
+    - .env*
+    - tsconfig.json
+    - nest-cli.json
+    - src/**/*.spec.ts
+    - src/**/*.test.ts
